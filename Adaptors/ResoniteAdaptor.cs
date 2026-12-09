@@ -303,13 +303,27 @@ namespace CalibrationEnv
             // Optimized sending per user, incl. a 2ms delay after each send
             foreach (var user in update.users)
             {
+                bool isLocalExceptRoot = false;
+                if (user.data != null )
+                {
+                    foreach( var obj in user.data )
+                    {
+                        if (obj.name == "isLocalExceptRoot" && obj.value.GetBoolean() == true)
+                        {
+                            isLocalExceptRoot = true;
+                            break;
+                        }
+                    }
+                }
+
                 List<string> messages = new List<string>();
                 for (int i = 0; i < user.boneNames.Length; i++)
                 {
                     var position = user.boneTransforms[i].position;
                     var rotation = user.boneTransforms[i].rotation;
 
-                    if (remoteRoots.ContainsKey(user.home))
+                    // FIXME: This creates a zero position for some local positions?
+                    if (remoteRoots.ContainsKey(user.home) && ( !isLocalExceptRoot || i == 0 ))
                     {
                         remoteRoots[user.home].transform.MakeRelative(ref position);
                         remoteRoots[user.home].transform.MakeRelative(ref rotation);
@@ -326,8 +340,9 @@ namespace CalibrationEnv
                     //offset.Y *= -1;
                     //position -= offset;
 
+                    bool applyPosition = (!isLocalExceptRoot || i == 0);
                     var msg = string.Join(';', user.name, user.id, user.boneNames[i],
-                        position.X, position.Y, position.Z, rotation.X, rotation.Y, rotation.Z, rotation.W
+                        position.X, position.Y, position.Z, rotation.X, rotation.Y, rotation.Z, rotation.W, applyPosition
                     );
 
                     messages.Add(msg);
