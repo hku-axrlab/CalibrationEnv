@@ -561,7 +561,7 @@ namespace CalibrationEnv
                 // If you want it to refresh, make sure you set this to false
                 templatesParsed = true;
 
-                // DEBUG: try to spawn every template object
+                // DEBUG: try to spawn a template object
                 foreach( var template in templateMap )
                 {
                     WorldObject obj = new WorldObject();
@@ -570,10 +570,8 @@ namespace CalibrationEnv
                     obj.tag = "SomeTag";
                     obj.id = "test-id2";
                     obj.transform = new Transform(new Vector3(10,20,30), Quaternion.CreateFromYawPitchRoll(15, 25, 35), new Vector3(1, 2, 3));
-                    
-                    string response = await SendRequestAsync(BuildAddSlotMsg(template.Value, obj.id, obj), "addSlot", token);
 
-                    Console.WriteLine("Respone: " + response);
+                    await SpawnResoniteObject(template.Value, obj, token);
                 }
             }
             catch (Exception e)
@@ -698,33 +696,144 @@ namespace CalibrationEnv
             };
         }
 
-        private AddSlot BuildAddSlotMsg(ResoniteTemplateObject template, string id, WorldObject obj, bool removeComponents = true)
+        private async Task SpawnResoniteObject(ResoniteTemplateObject template, WorldObject obj, CancellationToken token)
         {
+            // Construct new BatchOperation
+            var batchMsg = new DataModelOperationBatch
+            {
+                MessageID = Guid.NewGuid().ToString(),
+                Operations = []
+            };
+
             // get to core data from msg
             var jsonRoot = JsonDocument.Parse(template.slotJsonString).RootElement;
 
+            // Generated Resonite ID (for outer object, since we need to reference this)
+            string resoniteID = System.Guid.NewGuid().ToString();
+
+            // Root Components & Children
             List<Slot> children = GetChildrenFrom(jsonRoot);
             List<Component> components = GetComponentsFrom(jsonRoot);
+
+            Slot rootSlot = new Slot()
+            {
+                Name = new Field_string() { Value = obj.name },
+                Parent = new Reference() { TargetID = "Root" },
+                Position = new Field_float3() { Value = new float3 { x = obj.transform.position.X, y = obj.transform.position.Y, z = obj.transform.position.Z } },
+                Rotation = new Field_floatQ() { Value = new floatQ { x = obj.transform.rotation.X, y = obj.transform.rotation.Y, z = obj.transform.rotation.Z, w = obj.transform.rotation.W } },
+                Scale = new Field_float3() { Value = new float3 { x = obj.transform.scale.X, y = obj.transform.scale.Y, z = obj.transform.scale.Z } },
+                Children = children,  // Removed shortly after, only here to remove IDs
+                // Components = components, // Stripped later on
+                IsPersistent = new Field_bool { Value = false }
+            };
+
+            RemoveIDsFrom(rootSlot);
+            rootSlot.ID = resoniteID;
+            rootSlot.Children = null;
+
+            // Root AddSlot Message
+            AddSlot msg = new AddSlot
+            {
+                MessageID = System.Guid.NewGuid().ToString(),
+                Data = rootSlot
+            };
+
+            batchMsg.Operations.Add(msg);   // initial AddSlot
+
+            // Create AddSlot for object, and all children (add separately to Batch, with correct (newly created) parent ID's)
+            if (children != null)
+                AddSlotFromChildrenRecursive(children, rootSlot, ref batchMsg);
+
+            // Send AddSlot to ReceiveSocket
+            string response = await SendRequestAsync(batchMsg, "dataModelOperationBatch", token);
+
+            // Check if Response is OK (otherwise error to Console)
+            Console.WriteLine(response);
+
+            // Add the spawned object to our spawnedTemplate map (linking the internal and resonite ids)
+
+            // Construct new BatchOperation
+
+            // Create AddComponent for object, and all children (add seperately to Batch, with correct (previously created) parent ID's)
+
+            // Send AddComponent to ReceiveSocket
+        }
+
+        private void RemoveIDsFrom(Slot slot)
+        {
+            slot.ID = null;
+            slot.IsActive?.ID = null;
+            slot.IsPersistent?.ID = null;
+            slot.Name?.ID = null;
+            slot.OrderOffset?.ID = null;
+            slot.Parent?.ID = null;
+            slot.Position?.ID = null;
+            slot.Rotation?.ID = null;
+            slot.Scale?.ID = null;
+            slot.Tag?.ID = null;
+
+            if ( slot.Children != null )
+                foreach ( Slot child in slot.Children)
+                    RemoveIDsFrom(child);
+        }
+
+        private void AddSlotFromChildrenRecursive(List<Slot> children, Slot root, ref DataModelOperationBatch batch)
+        {
+            if (children == null) return;
+            foreach (Slot child in children)
+            {
+                // TODO: strip components to a ref struct
+                List<Slot> newChildren = child.Children;
+
+                // Build AddSlot Message
+                AddSlot msg = new AddSlot
+                {
+                    MessageID = System.Guid.NewGuid().ToString(),
+                    Data = child
+                };
+
+                msg.Data.Parent = new Reference { TargetID = root.ID, TargetType = "[FrooxEngine]FrooxEngine.Slot]" };
+                // TODO: strip children to a ref struct
+                msg.Data.Children = null;
+                msg.Data.Components = null;
+                msg.Data.ID = System.Guid.NewGuid().ToString();
+
+                msg.Data.IsPersistent = new Field_bool { Value = false };
+
+                batch.Operations.Add(msg);
+
+                if (newChildren != null )
+                    AddSlotFromChildrenRecursive(newChildren, child, ref batch);
+            }
+        }
+
+        private AddSlot BuildAddSlotMsg(ResoniteTemplateObject template, out string id, WorldObject obj, ref DataModelOperationBatch batch, bool useInputs = true, bool recursive = true)//, bool removeComponents = true)
+        {
+            // get to core data from msg
+            var jsonRoot = JsonDocument.Parse(template.slotJsonString).RootElement;
+            
+            List<Component> components = GetComponentsFrom(jsonRoot);
+            id = System.Guid.NewGuid().ToString();
 
             AddSlot msg = new AddSlot
             {
                 MessageID = System.Guid.NewGuid().ToString(),
                 Data = new Slot()
                 {
-                    ID = System.Guid.NewGuid().ToString(),
+                    ID = id,
                     Name = new Field_string() { Value = obj.name },
                     Parent = new Reference() { TargetID = "Root" },
                     Position = new Field_float3() { Value = new float3 { x = obj.transform.position.X, y = obj.transform.position.Y, z = obj.transform.position.Z } },
                     Rotation = new Field_floatQ() { Value = new floatQ { x = obj.transform.rotation.X, y = obj.transform.rotation.Y, z = obj.transform.rotation.Z, w = obj.transform.rotation.W } },
                     Scale = new Field_float3() { Value = new float3 { x = obj.transform.scale.X, y = obj.transform.scale.Y, z = obj.transform.scale.Z } },
-                    Children = children,
-                    Components = components,
+                    // Children = children,  // Added in a subsequent part
+                    Components = components, // Stripped later on
                     IsPersistent = new Field_bool { Value = false }
                 }
             };
 
-            if ( removeComponents )
-                RemoveComponentsIn(msg.Data);
+            //if ( removeComponents )
+            //    RemoveComponentsIn(msg.Data);
 
             return msg;
         }
